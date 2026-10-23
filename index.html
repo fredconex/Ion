@@ -63,6 +63,7 @@
             --primary-rgb: 86,182,194;
             --purple: #a855f7;
             --red: #e06c75;
+            --ask-rgb: 224, 108, 117;
             --orange: #d19a66;
             --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Source Code Pro', Menlo, Monaco, Consolas, monospace;
         }
@@ -2202,33 +2203,33 @@
         #model-picker-error { padding: 20px; text-align: center; color: var(--red); font-size: 12px; }
         #perm-banner {
             display: none; background: #121212;
-            border-top: 1px solid var(--primary);
-            border-bottom: 1px solid rgba(var(--primary-rgb), 0.35);
+            border-top: 1px solid var(--red);
+            border-bottom: 1px solid rgba(var(--ask-rgb), 0.35);
             padding: 8px 16px; align-items: center;
             justify-content: space-between; font-size: 12px;
-            color: var(--primary); flex-shrink: 0;
+            color: var(--red); flex-shrink: 0;
         }
         #perm-reject-reason {
             flex: 1; min-width: 120px; margin: 0 12px;
             padding: 4px 10px; border-radius: 6px;
-            border: 1px solid rgba(var(--primary-rgb), 0.4);
+            border: 1px solid rgba(var(--ask-rgb), 0.4);
             background: rgba(0, 0, 0, 0.25); color: var(--fg);
             font-size: 11px; font-family: inherit; outline: none;
         }
-        #perm-reject-reason:focus { border-color: var(--primary); }
-        #perm-reject-reason::placeholder { color: rgba(var(--primary-rgb), 0.55); }
+        #perm-reject-reason:focus { border-color: var(--red); }
+        #perm-reject-reason::placeholder { color: rgba(var(--ask-rgb), 0.55); }
         .perm-btns { display: flex; gap: 8px; }
         .btn-perm {
             padding: 4px 12px; border-radius: 6px; font-size: 11px;
             font-family: inherit; cursor: pointer;
-            border: 1px solid var(--primary); background: transparent;
-            color: var(--primary); transition: all 0.15s ease;
+            border: 1px solid var(--red); background: transparent;
+            color: var(--red); transition: all 0.15s ease;
         }
-        .btn-perm:hover { background: rgba(var(--primary-rgb), 0.15); }
-        .btn-perm.allow { background: var(--primary); color: #fff; border-color: var(--primary); }
+        .btn-perm:hover { background: rgba(var(--ask-rgb), 0.15); }
+        .btn-perm.allow { background: var(--red); color: #fff; border-color: var(--red); }
         .btn-perm.allow:hover { filter: brightness(1.1); }
-        .btn-perm.always { border-color: var(--primary); color: var(--primary); }
-        .btn-perm.always:hover { background: rgba(var(--primary-rgb), 0.15); }
+        .btn-perm.always { border-color: var(--red); color: var(--red); }
+        .btn-perm.always:hover { background: rgba(var(--ask-rgb), 0.15); }
         #bottom-dock-area {
             position: relative;
             background: var(--bg-dock); border: 1px solid var(--border);
@@ -2968,6 +2969,7 @@
   --blue:        var(--info);
   --yellow:      var(--warning);
   --red:         var(--danger);
+  --ask-rgb:     255, 107, 122;
   --pink:        var(--danger);
   --orange:      var(--highlight);
   --accent:      var(--primary);
@@ -3083,7 +3085,7 @@
  .mode-tab-btn.active[data-mode="code"]{background:rgba(167,139,250,.18);color:var(--magenta)}
  #model-select-btn{border-radius:999px;padding:5px 12px}
  #model-select-btn:hover,#model-select-btn.open{border-color:rgba(var(--accent-rgb),.6)}
- #perm-banner{background:rgba(var(--primary-rgb),.08);border:1px solid rgba(var(--primary-rgb),.4);border-radius:16px;margin:0 14px 8px}
+ #perm-banner{background:rgba(var(--ask-rgb),.08);border:1px solid rgba(var(--ask-rgb),.4);border-radius:16px;margin:0 14px 8px}
  .btn-perm{border-radius:999px;padding:5px 14px}
  #queued-prompt-banner{border-radius:14px}
 
@@ -7589,6 +7591,7 @@ function setAccent(hex) {
     AppConfig.set('accent-color', norm);
     updateAccentActiveState();
     applyTheme();
+    updateGenGlow();   // refresh favicon (idle -> new accent)
 }
 
 /* ---- Monaco theme (re-applied when the accent changes) ---- */
@@ -8041,6 +8044,53 @@ function setFaviconBoltColor(rgbTriple) {
     link.href = 'data:image/svg+xml,' + encodeURIComponent(svg);
 }
 
+// ---- Favicon states -------------------------------------------------------
+// inactive -> steady gray (nothing to report)
+// busy     -> blinks between two grays (one full blink per 2s)
+// done     -> accent (a run just finished, waiting for acknowledgement)
+// asking   -> red (a pending UI / permission prompt is waiting for the user)
+const FAVICON_GRAY_A  = '200, 200, 200';
+const FAVICON_GRAY_B  = '70, 70, 70';
+const FAVICON_RED     = '224, 108, 117';
+const FAVICON_INACTIVE = '88, 88, 88';   // same "off" gray the bolt used before
+let _faviconBlinkTimer = null;
+let _faviconBlinkPhase = 0;
+let _faviconDone = false;                // true right after a run completes, until reset
+
+function stopFaviconBlink() {
+    if (_faviconBlinkTimer) {
+        clearInterval(_faviconBlinkTimer);
+        _faviconBlinkTimer = null;
+    }
+    _faviconBlinkPhase = 0;
+}
+
+function startFaviconBlink() {
+    if (_faviconBlinkTimer) return;   // already blinking
+    _faviconBlinkPhase = 0;
+    setFaviconBoltColor(FAVICON_GRAY_A);
+    _faviconBlinkTimer = setInterval(() => {
+        _faviconBlinkPhase = _faviconBlinkPhase ? 0 : 1;
+        setFaviconBoltColor(_faviconBlinkPhase ? FAVICON_GRAY_B : FAVICON_GRAY_A);
+    }, 1000);   // toggle every 1s = one full blink per 2s
+}
+
+function applyFaviconState(status) {
+    if (status === 'asking') {
+        stopFaviconBlink();
+        setFaviconBoltColor(FAVICON_RED);
+    } else if (status === 'generating' || status === 'retrying') {
+        _faviconDone = false;          // a fresh run clears any lingering "done"
+        startFaviconBlink();
+    } else if (_faviconDone) {
+        stopFaviconBlink();
+        setFaviconBoltColor(hexToRgbTriplet(currentAccent()));
+    } else {
+        stopFaviconBlink();
+        setFaviconBoltColor(FAVICON_INACTIVE);
+    }
+}
+
 function updateGenGlow() {
     const glowEl = document.getElementById('dock-glow');
     if (!glowEl) return;
@@ -8066,7 +8116,7 @@ function updateGenGlow() {
         }
     }
 
-    setFaviconBoltColor(logoActive ? resolveGlowColor(status) : '88, 88, 88');
+    applyFaviconState(status);
 }
 
 function updatePromptSendButton() {
@@ -12817,7 +12867,22 @@ document.getElementById('prompt-bar').addEventListener('click', (e) => {
     if (e.target.closest('button, input, textarea, select, a, .attach-menu, .mode-tab-btn, #model-select-btn')) return;
     input.focus();
 });
-document.getElementById('statusbar').addEventListener('click', () => { input.focus(); });
+document.getElementById('statusbar').addEventListener('click', (e) => {
+    if (e.target.closest('button, input, textarea, select, a, .attach-menu, .mode-tab-btn, #model-select-btn')) return;
+    input.focus();
+});
+
+// Clicking into the chat or the prompt bar acknowledges a finished run:
+// accent "done" -> inactive gray. Blinking (running) and red (pending UI)
+// are left alone since they represent live state.
+['chat', 'prompt-bar'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('click', () => {
+        if (!_faviconDone) return;
+        _faviconDone = false;
+        updateGenGlow();
+    });
+});
 
 term.addEventListener('click', (e) => {
     const attachedImg = e.target.closest('.chat-attachment-image[data-attachment-id], .tool-preview-image-thumb[data-attachment-id]');
@@ -16330,7 +16395,12 @@ function abortGeneration({ toast = null, showResumeUI = true, sessionId, discard
     stopSpinner(sid);
     gen.isRunning = false;
     gen.compressionInFlight = false;
-    if (sid === state.activeSessionId) { updatePromptSendButton(); updateGenGlow(); }
+    // Abort is fully applied: drop the "done" flag and recompute the favicon/glow
+    // so no stale "asking"/"generating"/"done" look can linger.
+    if (sid === state.activeSessionId) {
+        _faviconDone = false;
+        updateGenGlow();
+    }
 
     if (gen.thinkingTimerInterval) {
         clearInterval(gen.thinkingTimerInterval);
@@ -16370,6 +16440,10 @@ function abortGeneration({ toast = null, showResumeUI = true, sessionId, discard
             renderQueuedPromptBanner();
         }
     }
+
+    // Abort is fully applied: recompute the favicon/glow so any stale "asking" or
+    // "generating" state can't linger.
+    if (sid === state.activeSessionId) updateGenGlow();
 }
 
 function renderGenStats(sessionId) {
@@ -20249,7 +20323,12 @@ async function runTask(task, msgId, imageUrls, sessionId) {
     if (isSuperseded()) return;
 
     runGen.isRunning = false;
-    if (isRunLive()) updatePromptSendButton();
+    if (isRunLive()) {
+        // Normal finish (stop / tool_calls / length) -> accent "done" favicon.
+        // Abort or error -> leave it inactive (gray).
+        _faviconDone = ['stop', 'tool_calls', 'length'].includes(runGen.genFinishReason);
+        updatePromptSendButton();
+    }
     runGen.currentPromptContext = null;
     stopSpinner(runSessionId);
     if (isRunLive()) removeAllSkipThinkingButtons();
