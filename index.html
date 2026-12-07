@@ -31,7 +31,9 @@
         if (h.length === 3) h = h[0]+h[0]+h[1]+h[1]+h[2]+h[2];
         var r = parseInt(h.slice(0,2),16), g = parseInt(h.slice(2,4),16), b = parseInt(h.slice(4,6),16);
         var root = document.documentElement;
-        root.style.colorScheme = 'dark';
+        var tm = c['theme-mode'] === 'light' ? 'light' : 'dark';
+        root.setAttribute('data-theme', tm);
+        root.style.colorScheme = tm;
         root.style.setProperty('--primary', '#'+h);
         root.style.setProperty('--primary-rgb', r+', '+g+', '+b);
         var dr = Math.round(r*0.82), dg = Math.round(g*0.82), db = Math.round(b*0.82);
@@ -157,7 +159,7 @@
         .no-folder-overlay .folder-action:hover { border-color: var(--primary); background: rgba(var(--primary-rgb), 0.12); }
         #recent-folders-container { display: flex; flex-direction: column; align-items: center; gap: 12px; }
         #recent-folders-section { width: 100%; max-width: 320px; }
-        #recent-folders-list { display: flex; flex-direction: column; gap: 4px; max-height: 280px; overflow-y: auto; }
+        #recent-folders-list { display: flex; flex-direction: column; gap: 4px; max-height: 280px; overflow-y: auto; padding-right: 12px; }
         .recent-folder-item {
             display: flex; align-items: center; gap: 8px;
             padding: 8px 10px; background: var(--bg-sidebar);
@@ -1070,7 +1072,7 @@
         }
         .settings-panel-head .icon { color: var(--magenta); font-size: 14px; }
         .settings-panel-head .head-label {
-            color: #fff; font-size: 12px; font-weight: 600;
+            color: var(--fg); font-size: 12px; font-weight: 600;
             text-transform: uppercase; letter-spacing: 0.4px;
         }
         #settings-content { padding: 10px !important; }
@@ -1671,6 +1673,18 @@
             min-width: 0;
         }
         #chat > * + * { margin-top: 2px; }
+        #chat > * {
+            content-visibility: auto;
+            contain-intrinsic-size: auto 300px auto 60px;
+        }
+        #chat > [data-live-spinner],
+        #chat > .retry-status,
+        #chat > [data-pending-tool] {
+            content-visibility: visible;
+            contain-intrinsic-size: none;
+            animation: none !important;
+        }
+        #chat.no-anim > * { animation: none !important; }
         #welcome-msg { text-align: left; padding: 0; }
         .chat-prompt-row {
             display: flex; align-items: baseline; justify-content: flex-end;
@@ -1803,6 +1817,9 @@
         .md-content .md-table tr:nth-child(even) td { background: rgba(255, 255, 255, 0.015); }
         .md-content .code-box { margin: 6px 0 10px 0; }
         .md-content .code-box:last-child { margin-bottom: 0; }
+        .md-stream-committed > *:last-child { margin-bottom: 0; }
+        .md-stream-committed.has-tail { margin-bottom: 8px; }
+        .md-stream-tail > *:first-child { margin-top: 0; }
         .tool-group { display: flex; flex-direction: column; gap: 1px; margin: 2px 0; }
         .tool-group-body { display: flex; flex-direction: column; gap: 1px; }
         .tool-group.collapsed .tool-group-body { display: none; }
@@ -1846,6 +1863,12 @@
             color: var(--fg);
         }
         .tool-group-fail-tooltip.visible { display: block; }
+        .tool-group-fail-tooltip.floating {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: auto;
+        }
         .tool-group-fail-tooltip .tip-item {
             line-height: 1.4;
             margin-bottom: 3px;
@@ -3245,6 +3268,196 @@
     .vws-btn { border: 1px solid var(--border); background: var(--bg-input); color: var(--fg); border-radius: 8px; padding: 6px 14px; cursor: pointer; font-family: inherit; font-size: 12px; }
     .vws-btn.primary { background: var(--primary); border-color: var(--primary); color: #111; font-weight: 700; }
     </style>
+    <style id="theme-switch">
+        /* ===== Shadows: every shadow is sized to fit the space around its surface =====
+           The window sits inside a gutter that is larger than its shadow, and the panels inside the
+           window have padding larger than theirs, so nothing is cut by the viewport or by overflow:hidden. */
+        :root {
+            --win-gutter: clamp(24px, 3.5vmin, 48px);
+            --shadow-win: 0 14px 30px -10px rgba(0,0,0,.7), 0 4px 10px -3px rgba(0,0,0,.5);
+            --shadow-panel: 0 1px 0 rgba(255,255,255,.04) inset, 0 8px 14px -6px rgba(0,0,0,.5);
+            --shadow-dock: 0 4px 14px -4px rgba(0,0,0,.5);
+            --shadow-pop: 0 24px 60px -12px rgba(0,0,0,.75);
+            /* tokens used by tool-rendered cards (show_options, auto_option, previews, py_run) */
+            --tool-bar-bg: rgba(0,0,0,.25);
+            --tool-tint: rgba(255,255,255,.04);
+            --tool-tint-strong: rgba(255,255,255,.08);
+        }
+        @media (min-width: 769px) {
+            #window:not(.window-maximized) {
+                width: min(1600px, calc(100vw - 2 * var(--win-gutter)));
+                height: calc(100dvh - 2 * var(--win-gutter));
+            }
+            #window-body { padding: 0 12px 16px; }
+        }
+        #window { box-shadow: var(--shadow-win); }
+        #window.window-maximized { box-shadow: none; }
+        #sidebar, #main-pane { box-shadow: var(--shadow-panel); }
+        #main-pane { clip-path: none; }
+        #bottom-dock-area { box-shadow: var(--shadow-dock); }
+        #sessions-popover, #settings-popover .settings-panel, #yesno-modal, #cleardata-modal, #about-modal,
+        #newtool-modal, #models-modal, #msg-delete-modal, #msg-edit-modal,
+        #model-select-dropdown, #model-picker-dropdown, #explorer-context-menu, #autocomplete-popup, .attach-menu,
+        #explorer-io-menu, .vws-card { box-shadow: var(--shadow-pop); }
+
+        /* ===== Tool cards already in the chat (rendered with the old hard-coded dark colors) ===== */
+        html[data-theme="light"] .artifact-card > div:first-child,
+        html[data-theme="light"] [data-py-card] > div:first-child { background: var(--tool-bar-bg) !important; }
+        html[data-theme="light"] .artifact-preview-pane[style*="#141414"],
+        html[data-theme="light"] .artifact-code-pane[style*="#141414"] { background: var(--bg-main) !important; }
+        html[data-theme="light"] [data-py-card] [style*="#0e1015"] { background: var(--bg-main) !important; border-color: var(--border) !important; }
+        html[data-theme="light"] .artifact-warning-pane { background: var(--bg-panel) !important; }
+
+        /* ===== Light theme ===== */
+        html[data-theme="light"] {
+            --shadow-win: 0 14px 30px -10px rgba(35,40,80,.30), 0 4px 10px -3px rgba(35,40,80,.18);
+            --shadow-panel: 0 1px 0 rgba(255,255,255,.9) inset, 0 8px 14px -6px rgba(35,40,80,.20);
+            --shadow-dock: 0 4px 14px -4px rgba(35,40,80,.20);
+            --shadow-pop: 0 24px 60px -12px rgba(35,40,80,.32);
+            --bg-canvas: #e4e5ea; --bg-main: #f4f4f7; --bg-win-title: transparent; --bg-panel: #ffffff; --bg-dock: #f4f4f7;
+            --bg-input: #f0f0f4; --bg-sidebar: #fafafc; --bg-secondary: #f4f4f7; --bg-hover: rgba(20,20,45,.06);
+            --border: rgba(20,20,45,.10); --border-highlight: rgba(20,20,45,.18);
+            --fg: #1d1d24; --dim: #6a6a78;
+            --secondary: #7c5cd6; --tertiary: #6a5ae0; --success: #1f9d6a; --info: #2b6fdb;
+            --warning: #b87a14; --danger: #d63a4c; --highlight: #d9642b;
+            --ask-rgb: 214, 58, 76;
+            --tool-bar-bg: rgba(20,20,45,.045);
+            --tool-tint: rgba(20,20,45,.04);
+            --tool-tint-strong: rgba(20,20,45,.09);
+        }
+        html[data-theme="light"] body {
+            background-image:
+                linear-gradient(0deg, rgba(20,20,45,.035) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(20,20,45,.035) 1px, transparent 1px),
+                radial-gradient(ellipse at center, #f3f3f7 0%, #e9e9ef 40%, #d3d4de 100%);
+        }
+        html[data-theme="light"] .ion-logo { --ion-idle: 150, 150, 162; }
+html[data-theme="light"] #window {background:#f7f7fa;}
+html[data-theme="light"] #sidebar,
+html[data-theme="light"] #main-pane {background:linear-gradient(180deg,#ffffff,#f6f6f9);}
+html[data-theme="light"] #sidebar-tabs {background:rgba(20,20,45,.04);}
+html[data-theme="light"] .editor-tab {background:rgba(20,20,45,.045);}
+html[data-theme="light"] #chat>.log-entry.md-content,
+html[data-theme="light"] #bottom-dock-area {background:#ffffff;}
+html[data-theme="light"] .code-box,
+html[data-theme="light"] .thought-body,
+html[data-theme="light"] .tool-output-text,
+html[data-theme="light"] .compression-summary,
+html[data-theme="light"] .code-header {background:#f5f5f9;}
+html[data-theme="light"] #prompt-input-row {background:#f1f1f5;}
+html[data-theme="light"] #perm-banner {background:rgba(var(--ask-rgb),.07);}
+html[data-theme="light"] #sessions-popover,
+html[data-theme="light"] #settings-popover .settings-panel,
+html[data-theme="light"] #yesno-modal,
+html[data-theme="light"] #cleardata-modal,
+html[data-theme="light"] #about-modal,
+html[data-theme="light"] #newtool-modal,
+html[data-theme="light"] #models-modal,
+html[data-theme="light"] #msg-delete-modal,
+html[data-theme="light"] #msg-edit-modal,
+html[data-theme="light"] #model-select-dropdown,
+html[data-theme="light"] #model-picker-dropdown,
+html[data-theme="light"] #explorer-context-menu,
+html[data-theme="light"] #autocomplete-popup,
+html[data-theme="light"] .attach-menu {background:rgba(255,255,255,.98);}
+html[data-theme="light"] #explorer-io-menu,
+html[data-theme="light"] .vws-card {background:#ffffff;}
+html[data-theme="light"] .settings-field-row input[type="text"],
+html[data-theme="light"] .settings-field-row input[type="number"],
+html[data-theme="light"] .settings-field-row input[type="password"],
+html[data-theme="light"] .settings-field-row select,
+html[data-theme="light"] .mm-row input,
+html[data-theme="light"] #search-input,
+html[data-theme="light"] #newtool-browse-search,
+html[data-theme="light"] #model-select-search,
+html[data-theme="light"] #model-picker-filter input {background:#ffffff;}
+html[data-theme="light"] .toast {background:rgba(255,255,255,.98);}
+html[data-theme="light"] #sessions-popover-overlay,
+html[data-theme="light"] #settings-popover,
+html[data-theme="light"] #yesno-modal-overlay,
+html[data-theme="light"] #cleardata-modal-overlay,
+html[data-theme="light"] #about-modal-overlay,
+html[data-theme="light"] #newtool-modal-overlay,
+html[data-theme="light"] #models-modal-overlay,
+html[data-theme="light"] #msg-delete-modal-overlay,
+html[data-theme="light"] #msg-edit-modal-overlay {background:rgba(30,32,58,.38);}
+html[data-theme="light"] .btn-confirm:hover,
+html[data-theme="light"] #cleardata-modal-close:hover,
+html[data-theme="light"] #about-modal-close:hover,
+html[data-theme="light"] #newtool-modal-close:hover,
+html[data-theme="light"] #models-modal-close:hover,
+html[data-theme="light"] .cleardata-option:hover,
+html[data-theme="light"] #newtool-dropzone:hover,
+html[data-theme="light"] .mm-provider-item:hover,
+html[data-theme="light"] #about-modal .about-link:hover,
+html[data-theme="light"] .graph-row:hover,
+html[data-theme="light"] .graph-row.expanded,
+html[data-theme="light"] .btn-graph-action:hover,
+html[data-theme="light"] .ct-icon-btn:hover,
+html[data-theme="light"] .search-clear-btn:hover,
+html[data-theme="light"] .change-item:hover,
+html[data-theme="light"] .tab-close:hover,
+html[data-theme="light"] .btn-copy-code:hover,
+html[data-theme="light"] #prompt-symbol:hover,
+html[data-theme="light"] .btn-prompt-action:hover,
+html[data-theme="light"] .mm-provider-item-count,
+html[data-theme="light"] .sidebar-badge,
+html[data-theme="light"] .tool-badge,
+html[data-theme="light"] .btn-tab-action,
+html[data-theme="light"] .editor-tab:hover {background:rgba(20,20,45,.07);}
+html[data-theme="light"] .mm-models-label,
+html[data-theme="light"] .newtool-browse-item,
+html[data-theme="light"] .ct-item-row,
+html[data-theme="light"] .ct-item-wrap,
+html[data-theme="light"] .sidebar-panel-header {border-color:rgba(20,20,45,.08);}
+html[data-theme="light"] *::-webkit-scrollbar-thumb,
+html[data-theme="light"] #tabs-list-container::-webkit-scrollbar-thumb {background:rgba(20,20,45,.18);}
+html[data-theme="light"] *::-webkit-scrollbar-thumb:hover {background:rgba(20,20,45,.32);}
+html[data-theme="light"] .tree-node.selected,
+html[data-theme="light"] .session-pill-btn:hover,
+html[data-theme="light"] .session-pill-btn.active,
+html[data-theme="light"] .sidebar-nav-tab.active,
+html[data-theme="light"] .editor-tab.active,
+html[data-theme="light"] .editor-tab.diff-tab.active,
+html[data-theme="light"] .editor-tab.plan-tab.active,
+html[data-theme="light"] .ac-item.selected .ac-item-title,
+html[data-theme="light"] .btn-skip-thinking:hover,
+html[data-theme="light"] .btn-force-reconnect:hover {color:var(--accent);}
+html[data-theme="light"] .accent-swatch.active,
+html[data-theme="light"] .accent-custom.active {border-color:var(--fg);box-shadow:0 0 0 2px rgba(20,20,45,.18);}
+html[data-theme="light"] .accent-swatch,
+html[data-theme="light"] .accent-custom {border-color:rgba(20,20,45,.18);}
+html[data-theme="light"] .settings-panel-head .head-label {color:#1d1d24;}
+html[data-theme="light"] .settings-panel-group {background:#f5f5f7;border-color:rgba(20,20,45,.08);box-shadow:0 1px 2px rgba(0,0,0,.04);}
+html[data-theme="light"] .settings-panel-header {background:#f2f2f4;border-bottom-color:rgba(20,20,45,.08);color:#1d1d24;font-weight:700;}
+html[data-theme="light"] .settings-panel-body {background:#f5f5f7;}
+html[data-theme="light"] .settings-panel-body .settings-field-row input[type="text"],
+html[data-theme="light"] .settings-field-row input[type="number"],
+html[data-theme="light"] .settings-field-row select,
+html[data-theme="light"] .mm-row input,
+html[data-theme="light"] #search-input,
+html[data-theme="light"] #newtool-browse-search,
+html[data-theme="light"] #model-select-search,
+html[data-theme="light"] #model-picker-filter input {background:#ffffff;}
+html[data-theme="light"] .ct-item-row {border-color:rgba(0,0,0,.08);}
+html[data-theme="light"] .tool-section-panel {background:#f2f2f4;border-color:rgba(20,20,45,.12);padding:8px 10px;}
+
+/* light: translucent-black fields/panels were turning grey */
+html[data-theme="light"] #newtool-source-tabs {background:rgba(20,20,45,.05);}
+html[data-theme="light"] .newtool-source-editor,
+html[data-theme="light"] #perm-reject-reason {background:#ffffff;}
+html[data-theme="light"] #newtool-file-picked .newtool-file-picked-desc,
+html[data-theme="light"] .newtool-browse-item-desc {background:#f5f5f9;}
+html[data-theme="light"] .newtool-browse-item:hover .newtool-browse-item-row,
+html[data-theme="light"] .newtool-browse-row-install:hover:not(:disabled) {background:rgba(20,20,45,.06);}
+html[data-theme="light"] .newtool-browse-item.expanded,
+html[data-theme="light"] .ct-item-wrap.expanded,
+html[data-theme="light"] .ct-tool-settings-panel,
+html[data-theme="light"] .sidebar-panel-header {background:rgba(20,20,45,.045);}
+html[data-theme="light"] #newtool-browse-list {background:#ffffff;}
+html[data-theme="light"] #sidebar-mobile-header {background:rgba(20,20,45,.04);}
+html[data-theme="light"] #newtool-dropzone:hover {border-color:var(--dim);}
+    </style>
 </head>
 <body>
 
@@ -3298,6 +3511,10 @@
         </button>
 
         <div style="flex-grow: 1;"></div>
+        <button id="btn-theme-toggle" class="icon-btn" title="Switch to light mode">
+            <span class="icon">light_mode</span>
+        </button>
+
         <button id="btn-window-toggle" class="icon-btn" title="Maximize window">
             <span class="icon">fullscreen</span>
         </button>
@@ -3753,6 +3970,25 @@
                         </div>
 
                         <div class="settings-section-label">Appearance</div>
+
+                        <!-- Theme Panel -->
+                        <div class="settings-panel-group">
+                            <div class="settings-panel-header">
+                                <span class="icon">contrast</span>
+                                <span>Theme</span>
+                            </div>
+                            <div class="settings-panel-body">
+                                <div class="settings-field-row">
+                                    <div class="duo-switch-row">
+                                        <span class="duo-switch-label">Color mode</span>
+                                        <div class="tri-switch duo-switch" id="settings-light-mode">
+                                            <button class="tri-btn off active off" data-val="off">dark</button>
+                                            <button class="tri-btn on" data-val="on">light</button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
 
                                                 <!-- Accent Color Panel -->
                         <div class="settings-panel-group">
@@ -5514,6 +5750,7 @@ const CONFIG_DEFAULTS = {
     'keep-skipped-thinking': 'false',
     'glow-enabled': 'true',
     'accent-color': '#ff7a50',
+    'theme-mode': 'dark',
     'compress-enabled': 'true',
     'compress-threshold': '75',
     'compress-preserve': '6',
@@ -6473,6 +6710,7 @@ const fs = (() => {
                 if (b.originalFiles[p] === undefined) {
                     b.originalFiles[p] = op.previousContent !== undefined ? op.previousContent : null;
                 }
+                delete op.previousContent;
                 if (b.originalFiles[p] !== undefined && b.originalFiles[p] === op.content) {
                     ctx.modifiedFiles.delete(p);
                 } else {
@@ -6484,9 +6722,23 @@ const fs = (() => {
             if (op.kind === 'delete') delete b._lastKnownContent[p];
         }
 
+        b._dirty = true;
         await recomputeLineStats(ctx, sid);
         await persistCheckpoint(sid);
-        if (ctx.isLive) { renderChangesPanel(); renderExplorerTree(); updateStatusInfo(); refreshChangesGraph(); }
+        if (ctx.isLive) {
+            updateStatusInfo();
+            if (viewChanges.style.display !== 'none') {
+                _changesUiDirty = false;
+                renderChangesPanel();
+                refreshChangesGraph();
+            } else {
+                _changesUiDirty = true;
+                const cnt = state.modifiedFiles.size;
+                changesCountEl.innerText = cnt;
+                changesCountEl.classList.toggle('has-changes', cnt > 0);
+            }
+            renderExplorerTree();
+        }
     }
 
     // Ensure every ancestor directory of a file path exists on disk and in the registry.
@@ -7529,14 +7781,66 @@ function shadeHex(hex, factor) {
     return '#' + pad(parseInt(h.slice(0,2),16)*factor) + pad(parseInt(h.slice(2,4),16)*factor) + pad(parseInt(h.slice(4,6),16)*factor);
 }
 
+/* ---- Light / dark mode ---- */
+function currentThemeMode() {
+    return AppConfig.get('theme-mode', 'dark') === 'light' ? 'light' : 'dark';
+}
+function monacoThemeName() {
+    return currentThemeMode() === 'light' ? 'agent2-light' : 'agent2-dark';
+}
+function applyMonacoTheme() {
+    if (MONACO && MONACO.editor && MONACO.editor.setTheme) MONACO.editor.setTheme(monacoThemeName());
+}
+function syncThemeControls() {
+    const light = currentThemeMode() === 'light';
+    setDuoSwitch(document.getElementById('settings-light-mode'), light);
+    const btn = document.getElementById('btn-theme-toggle');
+    if (btn) {
+        btn.title = light ? 'Switch to dark mode' : 'Switch to light mode';
+        const ic = btn.querySelector('.icon');
+        if (ic) ic.textContent = light ? 'dark_mode' : 'light_mode';
+    }
+}
+function setThemeMode(mode) {
+    AppConfig.set('theme-mode', mode === 'light' ? 'light' : 'dark');
+    applyTheme();
+}
+
+/* Sandboxed tool iframes (chart / mermaid previews) cannot see our CSS variables, so they ask for the mode
+   and are told again whenever it changes. */
+let _ionLastBroadcastMode = null;
+function ionThemeBroadcast() {
+    const mode = currentThemeMode();
+    if (_ionLastBroadcastMode === null) { _ionLastBroadcastMode = mode; return; }   // first call = initial load
+    if (mode === _ionLastBroadcastMode) return;
+    _ionLastBroadcastMode = mode;
+    // Re-run every theme-aware tool iframe (identified by the request it makes): the fresh document asks
+    // for the mode again and renders in it. The appended comment guarantees the srcdoc really changes.
+    document.querySelectorAll('iframe[srcdoc]').forEach(f => {
+        const doc = f.getAttribute('srcdoc') || '';
+        if (doc.indexOf('ion-theme-request') === -1) return;
+        try { f.setAttribute('srcdoc', doc.replace(/<!-- ion-r[0-9]+ -->$/, '') + '<!-- ion-r' + Date.now() + ' -->'); } catch (_) {}
+    });
+}
+window.addEventListener('message', (e) => {
+    if (e.data && e.data.type === 'ion-theme-request' && e.source && e.source !== window) {
+        try { e.source.postMessage({ type: 'ion-theme', mode: currentThemeMode() }, '*'); } catch (_) {}
+    }
+});
+
 function applyTheme() {
     const hex = currentAccent();
     const root = document.documentElement;
-    root.style.colorScheme = 'dark';
+    const mode = currentThemeMode();
+    root.setAttribute('data-theme', mode);
+    root.style.colorScheme = mode;
     root.style.setProperty('--primary', hex);
     root.style.setProperty('--primary-rgb', hexToRgbTriplet(hex));
     root.style.setProperty('--primary-2', shadeHex(hex, 0.82));
     defineMonacoThemes();
+    applyMonacoTheme();
+    syncThemeControls();
+    ionThemeBroadcast();
 }
 
 let accentSwatchesBuilt = false;
@@ -7626,6 +7930,34 @@ function defineMonacoThemes() {
             'diffEditor.removedTextBackground': '#e06c7522'
         }
     });
+    MONACO.editor.defineTheme('agent2-light', {
+        base: 'vs',
+        inherit: true,
+        rules: [
+            { token: '', background: 'fbfbfc', foreground: '1d1d24' },
+            { token: 'keyword', foreground: '8e3fb5', fontStyle: 'bold' },
+            { token: 'string', foreground: '3f7f2f' },
+            { token: 'number', foreground: 'b5651d' },
+            { token: 'comment', foreground: '8a8a98', fontStyle: 'italic' },
+            { token: 'type', foreground: 'a8740f' },
+            { token: 'function', foreground: '2a6fd1' },
+            { token: 'identifier', foreground: '1d1d24' }
+        ],
+        colors: {
+            'editor.background': '#fbfbfc',
+            'editor.foreground': '#1d1d24',
+            'editor.lineHighlightBackground': '#f0f0f5',
+            'editor.selectionBackground': '#d6d8e8',
+            'editorCursor.foreground': accent,
+            'editorWhitespace.foreground': '#dcdce4',
+            'editorLineNumber.foreground': '#9a9aa8',
+            'editorLineNumber.activeForeground': accent,
+            'editorGutter.background': '#fbfbfc',
+            'minimap.background': '#fbfbfc',
+            'diffEditor.insertedTextBackground': '#3f7f2f22',
+            'diffEditor.removedTextBackground': '#d63a4c22'
+        }
+    });
 }
 
 let MONACO = null;
@@ -7664,7 +7996,7 @@ function initMonaco() {
 
             const editorHost = document.getElementById('monaco-editor-container');
             monacoEditor = MONACO.editor.create(editorHost, {
-                theme: 'agent2-dark',
+                theme: monacoThemeName(),
                 automaticLayout: true,
                 fontSize: 13,
                 fontFamily: "'JetBrains Mono', 'Fira Code', Consolas, monospace",
@@ -7752,7 +8084,7 @@ function initMonaco() {
 
             const diffHost = document.getElementById('monaco-diff-container');
             monacoDiffEditor = MONACO.editor.createDiffEditor(diffHost, {
-                theme: 'agent2-dark',
+                theme: monacoThemeName(),
                 automaticLayout: true,
                 fontSize: 13,
                 fontFamily: "'JetBrains Mono', 'Fira Code', Consolas, monospace",
@@ -8315,10 +8647,12 @@ async function deleteSessionRecordFromDB(wsKey, sessionId) {
     } catch(e) {}
 }
 
-async function persistCheckpoint(sessionId) {
+async function persistCheckpoint(sessionId, force = false) {
     const id = sessionId || state.activeSessionId;
     const ctx = sessionCtx(id);
     if (ctx.deleted) return;
+    if (!force && !ctx.baseline._dirty) return;
+    ctx.baseline._dirty = false;
     await saveBaselineToDB(
         currentWsName(),
         id,
@@ -8883,8 +9217,9 @@ async function executeRevertPlan(actions, opts = {}) {
     }
 
     recomputeAllModifiedFromOps();
+    registry._dirty = true;
     await recomputeLineStats(sessionCtx(state.activeSessionId), state.activeSessionId);
-    await persistCheckpoint();
+    await persistCheckpoint(state.activeSessionId, true);
     renderChangesPanel();
     renderExplorerTree();
     updateStatusInfo();
@@ -8971,6 +9306,8 @@ const viewExplorer = document.getElementById('sidebar-view-explorer');
 const viewChanges = document.getElementById('sidebar-view-changes');
 const viewSearch = document.getElementById('sidebar-view-search');
 const viewSettings = document.getElementById('sidebar-view-settings');
+
+let _changesUiDirty = false;
 
 const sidebarEl = document.getElementById('sidebar');
 const btnSidebarCollapse = document.getElementById('btn-sidebar-collapse');
@@ -9064,6 +9401,11 @@ function activateSidebarView(navTab, viewEl) {
     [viewExplorer, viewChanges, viewSearch, viewSettings].forEach(v => v.style.display = 'none');
     navTab.classList.add('active');
     viewEl.style.display = 'flex';
+    if (viewEl === viewChanges && _changesUiDirty) {
+        _changesUiDirty = false;
+        renderChangesPanel();
+        refreshChangesGraph();
+    }
 }
 
 function toggleNavTab(navTab, viewEl) {
@@ -9601,18 +9943,40 @@ async function loadAllSessions() {
     renderSessionPopoverList();
 }
 
+const _activeSavePromises = new Map();
+
 async function saveSession(sessionId, force) {
     const id = sessionId || state.activeSessionId;
-    const wsKey = getWorkspaceSessionKey();
-    const ctx = sessionCtx(id);
-    if (ctx.deleted) return;
-
     if (!id || deletedSessionIds.has(id) || !state.sessions[id]) return;
 
     const gen = getGenState(id);
+    if (force) gen._forceSave = true;
 
-    if (!gen.hasNewContent && !force) return;
+    if (!gen.hasNewContent && !gen._forceSave) return;
+
+    const prev = _activeSavePromises.get(id);
+    if (prev) {
+        await prev;
+    }
+    const run = _doSaveSession(id).finally(() => {
+        if (_activeSavePromises.get(id) === run) _activeSavePromises.delete(id);
+    });
+    _activeSavePromises.set(id, run);
+    return run;
+}
+
+async function _doSaveSession(id) {
+    const wsKey = getWorkspaceSessionKey();
+    const ctx = sessionCtx(id);
+    if (ctx.deleted || deletedSessionIds.has(id) || !state.sessions[id]) return;
+
+    const gen = getGenState(id);
+    const isForced = !!gen._forceSave;
+    gen._forceSave = false;
     gen.hasNewContent = false;
+
+    const pendingHtmlTimer = _persistChatHtmlTimers.get(id);
+    if (pendingHtmlTimer) { clearTimeout(pendingHtmlTimer); _persistChatHtmlTimers.delete(id); }
 
     const isLive = id === state.activeSessionId;
 
@@ -9646,6 +10010,9 @@ async function saveSession(sessionId, force) {
         if (isLive) {
             const att = serializeLiveAttachments();
             if (att) patch.attachments = att;   // never clobber a persisted snapshot with null; explicit deletion is handled by clearSessionAttachments
+        }
+        if (isLive && !patch.attachments && state.sessions[id]._attachmentsDirty) {
+            patch.attachments = null;
         }
         if (gen.postCompressTokenOverride != null) {
             patch.postCompressTokenOverride = gen.postCompressTokenOverride;
@@ -9751,7 +10118,8 @@ async function loadCheckpointForSession(sessionId) {
         existing._baseline = {
             originalFiles: registry.originalFiles,
             opsLog: registry.opsLog,
-            compressionHistory: registry.compressionHistory
+            compressionHistory: registry.compressionHistory,
+            _dirty: false
         };
         existing._modifiedFiles = state.modifiedFiles;
     }
@@ -9777,11 +10145,13 @@ async function restoreActiveSessionContent() {
     restoreSessionAttachments(state.activeSessionId);
 
     if (current.chatHTML) {
+        term.classList.add('no-anim');
         term.innerHTML = current.chatHTML;
         stripTransientLiveUI(term);
         removeAllSkipThinkingButtons();
         rehydrateToolErrorTooltips();
     } else {
+        term.classList.remove('no-anim');
         term.innerHTML = '';
     }
     forceScrollToBottomOnLoad();
@@ -9937,7 +10307,7 @@ async function deleteSession(sessionId, e) {
         registry.compressionHistory = [];
         state.modifiedFiles.clear();
         clearSessionAttachments();
-        await persistCheckpoint();
+        await persistCheckpoint(sessionId, true);
 
         renderChangesPanel();
         renderExplorerTree();
@@ -11135,6 +11505,7 @@ function materializeAttachment(ref) {
     };
 
     ref.materializedPath = candidate;
+    if (state.sessions[state.activeSessionId]) state.sessions[state.activeSessionId]._attachmentsDirty = true;
     renderExplorerTree();
     return candidate;
 }
@@ -11160,6 +11531,7 @@ function clearSessionAttachments(sessionId, opts = {}) {
     if (state.sessions[sid]) {
         delete state.sessions[sid]._attachments;
         delete state.sessions[sid].attachments;
+        state.sessions[sid]._attachmentsDirty = false;
     }
     if (opts.purgeDB !== false) {
         patchSessionRecordInDB(getWorkspaceSessionKey(), sid, { attachments: null }).catch(() => {});
@@ -12653,31 +13025,33 @@ function ensureJumpBtn() {
 let programmaticScroll = false;
 let _lastTermScrollTop = 0;
 let _settleRaf = 0;
+let _pendingScrollScope = null;
 
 // Content often keeps growing after the DOM insert (tool output, images, fonts, late
 // layout), so re-pin once more on the next frame, after layout has settled.
-function scheduleSettleScroll() {
+function scheduleSettleScroll(scopeEl) {
+    if (scopeEl) _pendingScrollScope = scopeEl;
     if (_settleRaf) return;
     _settleRaf = requestAnimationFrame(() => {
         _settleRaf = 0;
+        const scope = _pendingScrollScope;
+        _pendingScrollScope = null;
         if (state.userScrolledUp) return;
         programmaticScroll = true;
         term.scrollTop = term.scrollHeight;
         _lastTermScrollTop = term.scrollTop;
+        if (scope && scope.isConnected) {
+            scope.querySelectorAll('.code-box-content').forEach(el => {
+                el.scrollTop = el.scrollHeight;
+            });
+        }
         requestAnimationFrame(() => { programmaticScroll = false; });
     });
 }
 
-function smartScroll() {
+function smartScroll(scopeEl) {
     if (state.userScrolledUp) return;
-    programmaticScroll = true;
-    term.scrollTop = term.scrollHeight;
-    _lastTermScrollTop = term.scrollTop;
-    document.querySelectorAll('.code-box-content').forEach(el => {
-        el.scrollTop = el.scrollHeight;
-    });
-    requestAnimationFrame(() => { programmaticScroll = false; });
-    scheduleSettleScroll();
+    scheduleSettleScroll(scopeEl);
 }
 
 function forceScrollToBottomOnLoad() {
@@ -12724,10 +13098,10 @@ term.addEventListener('scroll', () => {
 // Keep following the bottom when content grows without anyone calling smartScroll()
 // (live tool frames, streamed text, late-rendered output).
 new MutationObserver((records) => {
-    if (state.userScrolledUp) return;
+    if (_serializingTerm || state.userScrolledUp) return;
     for (const r of records) {
         const n = r.target.nodeType === 1 ? r.target : r.target.parentElement;
-        if (n && n.closest && n.closest('[data-live-spinner], .running-tool-spinner')) continue;
+        if (n && n.closest && n.closest('[data-live-spinner], .running-tool-spinner, .thought-timer, .compression-progress')) continue;
         scheduleSettleScroll();
         return;
     }
@@ -12749,10 +13123,17 @@ function resizePrompt() {
 }
 
 // Rebuild all ticks from current .chat-prompt-wrap elements
+let promptRailWraps = [];
+let _lastNearTickIdx = -1;
+let _railScrollRaf = 0;
+
 function rebuildPromptRailTicks() {
     promptRailTicks.forEach(t => t.remove());
     promptRailTicks = [];
+    promptRailWraps = [];
+    _lastNearTickIdx = -1;
     const wraps = term.querySelectorAll('.chat-prompt-wrap');
+    const frag = document.createDocumentFragment();
     wraps.forEach(wrap => {
         const tick = document.createElement('div');
         tick.className = 'prompt-rail-tick';
@@ -12775,44 +13156,66 @@ function rebuildPromptRailTicks() {
             bubble.classList.add('flash-highlight');
             bubble.addEventListener('animationend', () => bubble.classList.remove('flash-highlight'), { once: true });
         });
-        promptRail.appendChild(tick);
+        frag.appendChild(tick);
         promptRailTicks.push(tick);
+        promptRailWraps.push({ wrap, row: wrap.closest('#chat > *') || wrap });
     });
+    promptRail.appendChild(frag);
 }
 
 // Highlights the tick nearest the viewport center, measured to each message's vertical center so tall messages win.
 function updatePromptRail() {
-    const wraps = term.querySelectorAll('.chat-prompt-wrap');
-    if (!wraps.length) return;
+    const n = promptRailWraps.length;
+    if (!n) return;
     const termRect = term.getBoundingClientRect();
     const viewTop = termRect.top;
     const viewBottom = termRect.bottom;
-    // Reference line sweeps from the top edge (scrolled to top) to the bottom
-    // edge (scrolled to bottom), so the first/last tick win at the extremes
-    // and the center tick wins in between.
+
     const maxScroll = Math.max(term.scrollHeight - term.clientHeight, 1);
     const progress = Math.min(Math.max(term.scrollTop / maxScroll, 0), 1);
     const refY = viewTop + (viewBottom - viewTop) * progress;
-    // Only consider ticks actually visible in the viewport, then highlight
-    // the one whose center is closest to the reference line.
+
+    let lo = 0, hi = n - 1, firstVis = n;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const r = promptRailWraps[mid].row.getBoundingClientRect();
+        if (r.bottom > viewTop) {
+            firstVis = mid;
+            hi = mid - 1;
+        } else {
+            lo = mid + 1;
+        }
+    }
+
     let best = -1, bestDist = Infinity;
-    wraps.forEach((wrap, i) => {
-        const r = wrap.getBoundingClientRect();
-        if (r.bottom <= viewTop || r.top >= viewBottom) return; // not visible
-        const wrapCenter = r.top + r.height / 2;
-        const d = Math.abs(wrapCenter - refY);
+    for (let i = firstVis; i < n; i++) {
+        const r = promptRailWraps[i].row.getBoundingClientRect();
+        if (r.top >= viewBottom) break;
+        const d = Math.abs((r.top + r.height / 2) - refY);
         if (d < bestDist) { bestDist = d; best = i; }
-    });
-    // Fallback if no tick is fully visible (very tall turn): pick the nearest.
+    }
     if (best === -1) {
-        wraps.forEach((wrap, i) => {
-            const r = wrap.getBoundingClientRect();
+        const candidates = [];
+        if (firstVis > 0) candidates.push(firstVis - 1);
+        if (firstVis < n) candidates.push(firstVis);
+        for (const i of candidates) {
+            const r = promptRailWraps[i].row.getBoundingClientRect();
             const d = Math.abs(r.top + r.height / 2 - refY);
             if (d < bestDist) { bestDist = d; best = i; }
-        });
+        }
     }
-    promptRailTicks.forEach((tick, i) => {
-        tick.classList.toggle('near', i === best);
+    if (best !== _lastNearTickIdx) {
+        if (_lastNearTickIdx >= 0 && promptRailTicks[_lastNearTickIdx]) promptRailTicks[_lastNearTickIdx].classList.remove('near');
+        if (best >= 0 && promptRailTicks[best]) promptRailTicks[best].classList.add('near');
+        _lastNearTickIdx = best;
+    }
+}
+
+function scheduleUpdatePromptRail() {
+    if (_railScrollRaf) return;
+    _railScrollRaf = requestAnimationFrame(() => {
+        _railScrollRaf = 0;
+        updatePromptRail();
     });
 }
 
@@ -12820,11 +13223,13 @@ function updatePromptRail() {
 let _railWrapCount = -1;
 let _railRaf = null;
 const railObserver = new MutationObserver(() => {
-    if (_railRaf) return;
+    if (_serializingTerm || _railRaf) return;
     _railRaf = requestAnimationFrame(() => {
         _railRaf = null;
+        if (_serializingTerm) return;
         const count = term.querySelectorAll('.chat-prompt-wrap').length;
-        if (count !== _railWrapCount) {
+        const stale = count !== _railWrapCount || promptRailWraps.some(x => !x.wrap.isConnected);
+        if (stale) {
             _railWrapCount = count;
             rebuildPromptRailTicks();
         }
@@ -12834,7 +13239,7 @@ const railObserver = new MutationObserver(() => {
 railObserver.observe(term, { childList: true });
 
 // Update highlight on scroll
-term.addEventListener('scroll', updatePromptRail);
+term.addEventListener('scroll', scheduleUpdatePromptRail, { passive: true });
 
 // Initial build (in case messages already exist)
 if (term) {
@@ -12852,14 +13257,19 @@ function focusPrompt() {
 // Persist the live chat HTML so UI-only state (e.g. expanded/collapsed tool
 // boxes, thought boxes, tool groups) survives a reload even when no new
 // message has been added since the toggle.
+const _persistChatHtmlTimers = new Map();
 async function persistChatHTML(sessionId) {
     const id = sessionId || state.activeSessionId;
-    const rec = state.sessions[id];
-    if (!rec) return;
-    rec.chatHTML = serializeTermHTML();
-    rec.updatedAt = Date.now();
-    const wsKey = getWorkspaceSessionKey();
-    await patchSessionRecordInDB(wsKey, id, { chatHTML: rec.chatHTML, updatedAt: rec.updatedAt });
+    const existing = _persistChatHtmlTimers.get(id);
+    if (existing) clearTimeout(existing);
+    _persistChatHtmlTimers.set(id, setTimeout(async () => {
+        _persistChatHtmlTimers.delete(id);
+        const rec = state.sessions[id];
+        if (!rec || deletedSessionIds.has(id)) return;
+        if (id === state.activeSessionId) rec.chatHTML = serializeTermHTML();
+        rec.updatedAt = Date.now();
+        await patchSessionRecordInDB(getWorkspaceSessionKey(), id, { chatHTML: rec.chatHTML, updatedAt: rec.updatedAt });
+    }, 250));
 }
 
 document.getElementById('prompt-bar').addEventListener('click', (e) => {
@@ -14815,6 +15225,7 @@ async function compressContext(sessionId, { silent = false, manual = false } = {
         approxTokensAfter: estimateStringTokens(summaryText)
     };
     ctx.baseline.compressionHistory.push(entry);
+    ctx.baseline._dirty = true;
     if (ctx.baseline.compressionHistory.length > 25) ctx.baseline.compressionHistory.shift();
 
     if (liveTick) clearInterval(liveTick);
@@ -15041,6 +15452,11 @@ window.addEventListener('DOMContentLoaded', async () => {
         AppConfig.set('hide-agent-files', val === 'hide' ? 'true' : 'false');
         updateAgentFilesSwitch();
     });
+    const btnThemeToggle = document.getElementById('btn-theme-toggle');
+    if (btnThemeToggle) {
+        btnThemeToggle.addEventListener('click', () => setThemeMode(currentThemeMode() === 'light' ? 'dark' : 'light'));
+    }
+    initDuoSwitch('settings-light-mode', isOn => setThemeMode(isOn ? 'light' : 'dark'));
     const btnWindowToggle = document.getElementById('btn-window-toggle');
     if (btnWindowToggle) {
         btnWindowToggle.addEventListener('click', () => {
@@ -15560,10 +15976,30 @@ function stripTransientLiveUI(root) {
     });
 }
 
+let _serializingTerm = false;
+
 function serializeTermHTML() {
-    const clone = term.cloneNode(true);
-    stripTransientLiveUI(clone);
-    return clone.innerHTML;
+    const transient = term.querySelectorAll(TRANSIENT_LIVE_SELECTOR);
+    if (!transient.length) return term.innerHTML;
+    const transientSet = new Set(transient);
+    const detached = [];
+    _serializingTerm = true;
+    try {
+        for (const el of transient) {
+            if (!el.parentNode) continue;
+            let p = el.parentNode, skip = false;
+            while (p && p !== term) { if (transientSet.has(p)) { skip = true; break; } p = p.parentNode; }
+            if (!skip) detached.push({ el, parent: el.parentNode, next: el.nextSibling });
+        }
+        for (const d of detached) d.parent.removeChild(d.el);
+        return term.innerHTML;
+    } finally {
+        for (let i = detached.length - 1; i >= 0; i--) {
+            const d = detached[i];
+            d.parent.insertBefore(d.el, (d.next && d.next.parentNode === d.parent) ? d.next : null);
+        }
+        _serializingTerm = false;
+    }
 }
 
 function reorderSpinnerToBottom(sessionId) {
@@ -15904,14 +16340,41 @@ function rehydrateToolErrorTooltips() {
     document.querySelectorAll('.tool-group.failed .tool-group-fail-indicator').forEach(indicator => {
         if (indicator._tipRehydrated) return;
         indicator._tipRehydrated = true;
-        indicator.addEventListener('mouseenter', () => {
-            const tip = indicator.querySelector('.tool-group-fail-tooltip');
-            if (tip) tip.classList.add('visible');
-        });
-        indicator.addEventListener('mouseleave', () => {
-            const tip = indicator.querySelector('.tool-group-fail-tooltip');
-            if (tip) tip.classList.remove('visible');
-        });
+        attachToolGroupFailTooltipEvents(indicator);
+    });
+}
+
+let _sharedToolGroupFailTip = null;
+function getSharedToolGroupFailTip() {
+    if (_sharedToolGroupFailTip) return _sharedToolGroupFailTip;
+    const tip = document.createElement('div');
+    tip.className = 'tool-group-fail-tooltip floating';
+    document.body.appendChild(tip);
+    _sharedToolGroupFailTip = tip;
+    return tip;
+}
+function attachToolGroupFailTooltipEvents(indicator) {
+    if (indicator._failTipAttached) return;
+    indicator._failTipAttached = true;
+    const tip = getSharedToolGroupFailTip();
+    indicator.addEventListener('mouseenter', () => {
+        const stored = indicator.querySelector('.tool-group-fail-tooltip');
+        if (!stored) return;
+        tip.innerHTML = stored.innerHTML;
+        const r = indicator.getBoundingClientRect();
+        tip.style.left = '0px';
+        tip.style.top = '0px';
+        tip.classList.add('visible');
+        const w = tip.offsetWidth, h = tip.offsetHeight;
+        let left = r.right - w + 4;
+        let top = r.bottom + 4;
+        if (left < 12) left = 12;
+        if (top + h > window.innerHeight - 12) top = window.innerHeight - h - 12;
+        tip.style.left = left + 'px';
+        tip.style.top = top + 'px';
+    });
+    indicator.addEventListener('mouseleave', () => {
+        tip.classList.remove('visible');
     });
 }
 
@@ -15936,14 +16399,7 @@ function markToolGroupFailed(container, toolName, detail) {
         indicator.className = 'icon tool-group-fail-indicator';
         indicator.textContent = 'error';
         header.appendChild(indicator);
-        indicator.addEventListener('mouseenter', () => {
-            const tip = indicator.querySelector('.tool-group-fail-tooltip');
-            if (tip) tip.classList.add('visible');
-        });
-        indicator.addEventListener('mouseleave', () => {
-            const tip = indicator.querySelector('.tool-group-fail-tooltip');
-            if (tip) tip.classList.remove('visible');
-        });
+        attachToolGroupFailTooltipEvents(indicator);
     }
 
     let itemsHtml = '';
@@ -16087,7 +16543,9 @@ function renderPendingToolPreview(toolBuffer, sessionId) {
     if (preview === null) preview = rawArgs;
     if (!preview) return;
 
-    const lastLine = preview.trim().split('\n').pop();
+    const trimmedEnd = preview.trimEnd();
+    const lastNl = trimmedEnd.lastIndexOf('\n');
+    const lastLine = (lastNl === -1 ? trimmedEnd : trimmedEnd.slice(lastNl + 1)).trim();
     if (lastLine) updateSpinnerText(`${last.name}: ${lastLine}`, sid);
 }
 
@@ -17693,6 +18151,7 @@ function computeLineDiffCounts(beforeText, afterText) {
 // Recomputes +added/-removed from baseline vs current content, so it can't drift.
 async function recomputeLineStats(ctx, sid) {
     let totalAdded = 0, totalRemoved = 0;
+    const cache = ctx.baseline._diffStatsCache || (ctx.baseline._diffStatsCache = new Map());
 
     for (const fp of ctx.modifiedFiles) {
         // Baseline is the pre-session content; a null sentinel means created this session.
@@ -17709,9 +18168,16 @@ async function recomputeLineStats(ctx, sid) {
             afterText = '';
         }
 
-        const { added, removed } = computeLineDiffCounts(beforeText, afterText);
-        totalAdded += added;
-        totalRemoved += removed;
+        let counts;
+        const cached = cache.get(fp);
+        if (cached && cached.beforeText === beforeText && cached.afterText === afterText) {
+            counts = cached.counts;
+        } else {
+            counts = computeLineDiffCounts(beforeText, afterText);
+            cache.set(fp, { beforeText, afterText, counts });
+        }
+        totalAdded += counts.added;
+        totalRemoved += counts.removed;
     }
 
     if (state.sessions[sid]) {
@@ -19094,6 +19560,8 @@ function stripImagesFromMessages(msgs) {
     });
 }
 
+const _validToolCallCache = new WeakSet();
+
 function sanitizeMessages(msgs) {
     const clean = [];
     for (let i = 0; i < msgs.length; i++) {
@@ -19116,9 +19584,11 @@ function sanitizeMessages(msgs) {
 
         if (safeM.tool_calls) {
             safeM.tool_calls = safeM.tool_calls.map(tc => {
+                if (_validToolCallCache.has(tc)) return tc;
                 let safeArgs = tc.function.arguments;
                 try {
                     JSON.parse(safeArgs);
+                    _validToolCallCache.add(tc);
                 } catch(e) {
                     safeArgs = "{}";
                 }
@@ -19135,6 +19605,60 @@ function sanitizeMessages(msgs) {
         clean.pop();
     }
     return clean;
+}
+
+function createStreamMarkdownState(div) {
+    div.innerHTML = '';
+    const committedEl = document.createElement('div');
+    committedEl.className = 'md-stream-committed';
+    const tailEl = document.createElement('div');
+    tailEl.className = 'md-stream-tail';
+    div.appendChild(committedEl);
+    div.appendChild(tailEl);
+    return { div, committedEl, tailEl, committedIdx: 0 };
+}
+
+function findSafeMarkdownSplit(text, fromIdx) {
+    if (text.length - fromIdx < 600) return fromIdx;
+    let inFence = false;
+    let searchPos = fromIdx;
+    let lastSafe = fromIdx;
+    const leaveTail = Math.max(fromIdx, text.length - 250);
+    let fenceScanPos = fromIdx;
+    while (searchPos < leaveTail) {
+        const nl2 = text.indexOf('\n\n', searchPos);
+        if (nl2 === -1 || nl2 >= leaveTail) break;
+        const candidate = nl2 + 2;
+        while (true) {
+            const tick = text.indexOf('```', fenceScanPos);
+            if (tick === -1 || tick >= candidate) break;
+            inFence = !inFence;
+            fenceScanPos = tick + 3;
+        }
+        fenceScanPos = candidate;
+        if (!inFence) {
+            const nextRest = text.slice(candidate, candidate + 32);
+            if (!/^[ \t]*(?:[-*+]|\d+[.)])\s/.test(nextRest) && !/^[ \t]{2,}\S/.test(nextRest)) {
+                lastSafe = candidate;
+            }
+        }
+        searchPos = candidate;
+    }
+    return lastSafe;
+}
+
+function updateStreamMarkdown(mdState, fullText) {
+    const newSplit = findSafeMarkdownSplit(fullText, mdState.committedIdx);
+    if (newSplit > mdState.committedIdx) {
+        const chunk = fullText.slice(mdState.committedIdx, newSplit);
+        const chunkHtml = normalizeBlockHTML(formatMarkdownSnippet(chunk));
+        if (chunkHtml) mdState.committedEl.insertAdjacentHTML('beforeend', chunkHtml);
+        mdState.committedIdx = newSplit;
+    }
+    const tail = fullText.slice(mdState.committedIdx);
+    const hasTail = tail.trim().length > 0;
+    mdState.committedEl.classList.toggle('has-tail', hasTail);
+    mdState.tailEl.innerHTML = hasTail ? normalizeBlockHTML(formatMarkdownSnippet(tail)) : '';
 }
 
 function buildDynamicSystemPrompt(modeOverride) {
@@ -19398,6 +19922,7 @@ async function submitPrompt() {
                 registry.opsLog = {};
                 registry.compressionHistory = [];
                 clearSessionAttachments();
+                registry._dirty = true;
 
                 renderChangesPanel();
                 updateStatusInfo();
@@ -19406,7 +19931,7 @@ async function submitPrompt() {
                 graphBreadcrumb.classList.remove('visible');
                 graphPanelLabel.style.display = '';
                 renderAllPromptGroups();
-                await persistCheckpoint();
+                await persistCheckpoint(state.activeSessionId, true);
                 await saveActiveSession(true);
                 focusPrompt();
                 updateWelcomeVisibility();
@@ -19617,6 +20142,7 @@ async function runTask(task, msgId, imageUrls, sessionId) {
             // Reset per-request stream state.
             let assistantText = "";
             let streamDiv = null;
+            let streamMdState = null;
             let reasoningText = "";
             let toolBuffer = {};
             let thoughtDiv = null;
@@ -19624,6 +20150,8 @@ async function runTask(task, msgId, imageUrls, sessionId) {
             let thinkingFinished = false;
             let sseBuffer = "";
             let lastRenderTime = 0;
+            let renderCooldownMs = 50;
+            let lastToolPreviewTime = 0;
             let renderPending = false;
 
             try {
@@ -19867,7 +20395,11 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                                     const names = Object.values(toolBuffer).map(t => t.name).filter(n => n).join(', ');
                                     pendingLabel.innerText = names ? `Writing tool: ${names}...` : 'Preparing tool call...';
                                 }
-                                renderPendingToolPreview(toolBuffer, runSessionId);
+                                const nowToolPreview = performance.now();
+                                if (nowToolPreview - lastToolPreviewTime >= 80) {
+                                    lastToolPreviewTime = nowToolPreview;
+                                    renderPendingToolPreview(toolBuffer, runSessionId);
+                                }
                                 reorderSpinnerToBottom(runSessionId);
                                 smartScroll();
                             }
@@ -19875,8 +20407,10 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                     } catch(e) {}
                 }
 
-                if (renderPending && performance.now() - lastRenderTime > 50) {
-                    lastRenderTime = performance.now();
+                const nowRender = performance.now();
+                if (renderPending && nowRender - lastRenderTime > renderCooldownMs) {
+                    const renderStart = nowRender;
+                    lastRenderTime = nowRender;
                     renderPending = false;
 
                     if (isRunLive()) {
@@ -19900,11 +20434,13 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                                 startThinkingTimer(thoughtDiv);
                             }
                             const bodyEl = thoughtDiv.querySelector('.thought-body');
-                            if (bodyEl) bodyEl.innerText = reasoningText;
+                            if (bodyEl) bodyEl.textContent = reasoningText;
                             reorderSpinnerToBottom(runSessionId);
                             smartScroll();
 
-                            const lastLine = reasoningText.trim().split('\n').pop();
+                            const trimmedEnd = reasoningText.trimEnd();
+                            const lastNl = trimmedEnd.lastIndexOf('\n');
+                            const lastLine = (lastNl === -1 ? trimmedEnd : trimmedEnd.slice(lastNl + 1)).trim();
                             if (lastLine) updateSpinnerText(lastLine, runSessionId);
                         }
 
@@ -19917,14 +20453,17 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                             if (!streamDiv && assistantText.trim()) {
                                 streamDiv = print("", "log-entry md-content", runSessionId);
                                 runGen.currentAssistantDiv = streamDiv;
+                                streamMdState = createStreamMarkdownState(streamDiv);
                             }
                             if (streamDiv) {
-                                streamDiv.innerHTML = normalizeBlockHTML(formatMarkdownSnippet(assistantText));
+                                updateStreamMarkdown(streamMdState, assistantText);
                                 reorderSpinnerToBottom(runSessionId);
-                                smartScroll();
+                                smartScroll(streamDiv);
                             }
                         }
                     }
+                    const renderCost = performance.now() - renderStart;
+                    renderCooldownMs = Math.max(50, Math.min(250, renderCost * 2));
                 }
             }
 
@@ -19932,20 +20471,21 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                 if (isRunLive()) {
                     if (reasoningText && !thinkingFinished && thoughtDiv) {
                         const bodyEl = thoughtDiv.querySelector('.thought-body');
-                        if (bodyEl) bodyEl.innerText = reasoningText;
+                        if (bodyEl) bodyEl.textContent = reasoningText;
                     }
 
                     if (assistantText.trim() || streamDiv) {
                         if (!streamDiv && assistantText.trim()) {
                             streamDiv = print("", "log-entry md-content", runSessionId);
                             runGen.currentAssistantDiv = streamDiv;
+                            streamMdState = createStreamMarkdownState(streamDiv);
                         }
                         if (streamDiv) {
-                            streamDiv.innerHTML = normalizeBlockHTML(formatMarkdownSnippet(assistantText));
+                            updateStreamMarkdown(streamMdState, assistantText);
                         }
                     }
                     reorderSpinnerToBottom(runSessionId);
-                    smartScroll();
+                    smartScroll(streamDiv);
                 }
             }
 
@@ -19976,6 +20516,10 @@ async function runTask(task, msgId, imageUrls, sessionId) {
             }
 
             if (streamDiv) {
+                if (streamMdState) {
+                    streamDiv.innerHTML = normalizeBlockHTML(formatMarkdownSnippet(assistantText));
+                    streamMdState = null;
+                }
                 attachAssistantCopyAction(streamDiv, assistantText);
             }
 
@@ -20155,7 +20699,7 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                 };
 
                 // Pushes the "tool" result message(s) for one processSingleCall() outcome.
-                const commitCallResult = async ({ call, args, resObj, resStr }) => {
+                const commitCallResult = ({ call, args, resObj, resStr }) => {
                     runCtx.messages.push({ role: "tool", tool_call_id: call.id, name: call.function.name, content: resStr });
                     if (resObj && resObj.__imageDataUrl && runModelVision) {
                         runCtx.messages.push({
@@ -20166,7 +20710,6 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                             ]
                         });
                     }
-                    await saveSession(runSessionId);
                 };
 
                 // Group consecutive read-only calls (per getToolIOKind) so they execute in parallel;
@@ -20199,8 +20742,9 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                     // into the already-truncated history.
                     if (isSuperseded()) { isDone = true; break; }
                     for (const outcome of outcomes) {
-                        await commitCallResult(outcome);
+                        commitCallResult(outcome);
                     }
+                    await saveSession(runSessionId);
 
                     if (outcomes.some(o => o.aborted) || runGen.activeController !== iterController) {
                         isDone = true;
@@ -20239,9 +20783,13 @@ async function runTask(task, msgId, imageUrls, sessionId) {
                 runGen.pendingToolDiv = null;
             }
             if (streamDiv) {
+                if (streamMdState) {
+                    streamDiv.innerHTML = normalizeBlockHTML(formatMarkdownSnippet(assistantText));
+                    streamMdState = null;
+                }
                 attachAssistantCopyAction(streamDiv, assistantText);
             }
-            
+
             runGen.genEndTime = performance.now();
             if (e.name === 'AbortError') {
                 runGen.genFinishReason = 'abort';
@@ -20611,8 +21159,13 @@ function renderGithubToolsList() {
         }
         newToolBrowseList.appendChild(item);
     });
+    newToolSyncUpdateAll();
+}
+
+// "Update all" only makes sense on the GitHub tab, and only when something is outdated.
+function newToolSyncUpdateAll() {
     const n = countGithubUpdates();
-    if (n > 0) {
+    if (n > 0 && newToolActivePane === 'browse') {
         newToolUpdateAllBtn.style.display = '';
         newToolUpdateAllBtn.title = `Update all ${n} installed tool${n > 1 ? 's' : ''} that have a newer repo version`;
         newToolUpdateAllBtn.textContent = n > 1 ? `Update all (${n})` : 'Update all';
@@ -20740,6 +21293,7 @@ function setNewToolPane(pane) {
     newToolPanes.forEach(p => p.classList.toggle('active', p.dataset.pane === pane));
     newToolShowError('');
     newToolUpdateCreateLabel();
+    newToolSyncUpdateAll();
     if (pane === 'blank') {
         setTimeout(() => {
             newToolSourceEditor.focus();
