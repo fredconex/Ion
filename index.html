@@ -13475,7 +13475,12 @@ const modelsModalEl = document.getElementById('models-modal');
 let _mmSelectedIdx = 0;
 
 function openModelsModal() {
-    _mmSelectedIdx = 0;
+    // Open on the provider of the currently selected model (falls back to the first provider).
+    const _sel = getSelectedModelKey();
+    const _pi = (_sel && Array.isArray(MODEL_PROVIDERS))
+        ? MODEL_PROVIDERS.findIndex(p => p.provider === _sel.providerName)
+        : -1;
+    _mmSelectedIdx = _pi >= 0 ? _pi : 0;
     modelsModalEl.classList.remove('mm-detail-open'); // mobile: start on the provider list
     renderModelsModal();
     modelsModalOverlay.style.display = 'flex';
