@@ -2460,7 +2460,13 @@
             display: flex; align-items: center; justify-content: center; flex-shrink: 0;
         }
         #queued-prompt-banner .queued-prompt-cancel:hover { color: var(--red); background: rgba(224, 108, 117, 0.15); }
-        #prompt-input-row.has-queued-prompt { opacity: 0.6; }
+        #queued-prompt-banner .queued-prompt-action {
+            background: transparent; border: 1px solid var(--border-highlight); color: var(--fg);
+            cursor: pointer; padding: 2px 8px; border-radius: 6px; font-size: 11px;
+            display: flex; align-items: center; gap: 4px; flex-shrink: 0;
+        }
+        #queued-prompt-banner .queued-prompt-action:hover { background: rgba(var(--primary-rgb), 0.15); color: var(--primary); border-color: var(--primary); }
+        #queued-prompt-banner .queued-prompt-edit { padding: 2px 5px; }
         #bottom-dock-area.dropzone-active {
             position: relative;
             border-color: var(--primary);
@@ -7027,6 +7033,19 @@ function truncateFromMessage(sessionId, id, opts = {}) {
                 while (node) { const r = node; node = node.nextElementSibling; r.remove(); }
             }
         }
+        // Legacy sessions (compacted before checkpoints existed) had their raw history overwritten by a
+        // summary. Whatever is left in the array comes AFTER the cut point, so keeping it would feed the
+        // model a "future" it no longer has. Drop it; the original messages can't be recovered.
+        const legacyList = sessionCtx(sid).messages;
+        if (legacyList.length && legacyList.some(m => m && typeof m.content === 'string' && m.content.startsWith('[COMPRESSED CONTEXT'))) {
+            legacyList.length = 0;
+            const ls = state.sessions[sid];
+            if (ls) ls.messages = legacyList;
+            if (sid === state.activeSessionId) state.messages = legacyList;
+            getGenState(sid).hasNewContent = true;
+            refreshTokenEstimate(sid);
+            showToast('This point was compacted in an older format, so earlier context could not be restored. Continuing from a clean context.', 'info');
+        }
         saveSession(sid, true);
         return { removedIds: domIds, cutIndex: -1 };
     }
@@ -7037,6 +7056,9 @@ function truncateFromMessage(sessionId, id, opts = {}) {
     // see runTask/currentPromptContext below) can be reverted together.
     const removedIds = list.slice(index).map(m => m && m.id).filter(Boolean);
 
+    // Compaction checkpoints are appended to this same list, so cutting here also removes every
+    // checkpoint that came after the cut point: the previous checkpoint (or the raw history,
+    // which compaction never deletes) becomes the live context again.
     list.length = index; // trim in place so any other refs to this array see the cut
     const s = state.sessions[sid];
     if (s) s.messages = list;
@@ -7044,7 +7066,10 @@ function truncateFromMessage(sessionId, id, opts = {}) {
 
     const gen = getGenState(sid);
     gen.hasNewContent = true;
-    gen.postCompressTokenOverride = null;
+    gen.compactNoProgressUntil = 0;
+    // Token usage reported by the server belonged to the pre-cut context; leaving it in place is what
+    // made an edit near the top immediately re-trigger compaction.
+    refreshTokenEstimate(sid);
 
     if (opts.removeDom !== false && sid === state.activeSessionId) {
         const wrap = document.querySelector(`[data-msg-id="${id}"]`);
@@ -8454,7 +8479,13 @@ function updateGenGlow() {
 function updatePromptSendButton() {
     const cfg = MODE_CONFIG[state.mode] || MODE_CONFIG.code;
     updateGenGlow();
-    if (isSessionRunning(state.activeSessionId)) {
+    const _hasDraft = !!(input.value.trim() || (state.attachedReferences && state.attachedReferences.length));
+    if (isSessionRunning(state.activeSessionId) && _hasDraft) {
+        // Something is typed: the button sends (queues) it instead of stopping the run.
+        promptSymbol.className = cfg.symbolClass;
+        promptSymbol.innerText = '>';
+        promptSymbol.title = 'Queue prompt for when this run finishes (Enter) · Send now (Ctrl+Enter)';
+    } else if (isSessionRunning(state.activeSessionId)) {
         promptSymbol.className = 'running';
         promptSymbol.innerHTML = '<span class="stop-rect"></span>';
         const g = state.sessions[state.activeSessionId]?._gen;
@@ -8468,7 +8499,8 @@ function updatePromptSendButton() {
 
 promptSymbol.addEventListener('click', (e) => {
     e.preventDefault();
-    if (isSessionRunning(state.activeSessionId)) {
+    const hasDraft = !!(input.value.trim() || (state.attachedReferences && state.attachedReferences.length));
+    if (isSessionRunning(state.activeSessionId) && !hasDraft) {
         const g = state.sessions[state.activeSessionId]?._gen;
         abortGeneration({ toast: g && g.compressionInFlight ? 'Compression cancelled' : 'Generation stopped' });
     } else {
@@ -11726,6 +11758,7 @@ async function handleAttachFile(file) {
 })();
 
 function renderAttachmentChips() {
+    try { updatePromptSendButton(); } catch (_) {}
     promptAttachments.innerHTML = '';
     state.attachedReferences.forEach((ref, idx) => {
         const chip = document.createElement('div');
@@ -13375,6 +13408,7 @@ term.addEventListener('click', (e) => {
 });
 
 input.addEventListener('input', () => {
+    updatePromptSendButton();
     if (input.value === '') state.promptDirty = false;
     resizePrompt();
     checkAutocomplete();
@@ -15018,28 +15052,60 @@ function applyConfigToUI() {
     applyTheme();
 }
 
-const COMPRESS_PROMPT = `You are a context compression assistant for a coding agent.
-Your job is to produce a concise but complete summary of the conversation so far,
-so that the agent can continue working without losing critical information.
+// ============================================================================
+// Context compaction = checkpoints (append-only)
+//
+// ctx.messages is an append-only log and is NEVER rewritten by compaction.
+// Compacting appends a marker message to the end of the log:
+//
+//   { role: 'compaction', summary, firstKeptIdx, ... }
+//
+// What the model sees (buildEffectiveMessages) is:
+//
+//   [summary of everything before firstKeptIdx]
+//   + messages[firstKeptIdx .. marker)      (the recent tail kept verbatim)
+//   + messages after the marker
+//
+// Everything before firstKeptIdx is ignored by the model but still lives in the
+// log, so cutting the conversation (edit / delete a message) simply truncates
+// the array: any checkpoint after the cut point disappears with it and the
+// older checkpoint (or the full raw history) becomes the live context again.
+// A later checkpoint folds the previous summary into the new one, so repeated
+// compactions never re-read the raw history that an earlier one already covered.
+// ============================================================================
 
-Preserve in your summary:
-- The user's overall goal and any explicit requirements/constraints.
-- Key decisions made and why.
-- Files created, modified, or read (with paths).
-- Important code snippets, function signatures, or API shapes that were established.
-- Any errors encountered and how they were resolved.
-- Pending TODOs or next steps.
-- Tool calls that produced important results.
+const CKPT_ROLE = 'compaction';
+const CKPT_PREFIX = '[CONTEXT CHECKPOINT — summary of the earlier conversation. The messages it covers are no longer visible; treat this summary as established fact about what already happened.]\n\n';
 
-Format your output as plain text (markdown allowed) with clear sections.
-Be thorough on facts, terse on prose. Do NOT omit file paths or identifiers.
+const CHECKPOINT_FORMAT = `Write a context checkpoint: a dense, factual summary that lets a coding agent continue this work with no access to the earlier messages. Use these markdown sections (omit a section only if it is empty):
 
-Conversation to compress:
----
-{{conversation}}
----
+## Goal
+The user's overall objective and what they asked for most recently.
 
-Write the summary now.`;
+## Constraints & preferences
+Explicit requirements, style rules, things the user said not to do.
+
+## Progress
+Done / In progress / Blocked.
+
+## Key decisions
+What was decided and why.
+
+## Files
+Every file read, created or modified, with full paths and what changed.
+
+## Important details
+Function signatures, API shapes, commands, exact error messages and how they were resolved, values needed to continue.
+
+## Next steps
+What should happen next.
+
+Rules: be thorough on facts, terse on prose. Never drop file paths, identifiers or exact error text that still matter. Drop what is resolved and no longer relevant. If a previous checkpoint summary is present, MERGE it: keep what still matters, update what changed, do not simply append.`;
+
+const CHECKPOINT_INSTRUCTION = `[CHECKPOINT REQUEST]
+The conversation above is being compacted to free up context. Do NOT continue the task, do NOT call any tools and do NOT answer the last user message. The most recent messages will stay in context verbatim after your summary, so put the emphasis on earlier work and the overall state of the task.
+
+${CHECKPOINT_FORMAT}`;
 
 function estimateStringTokens(s) {
     if (!s) return 0;
@@ -15049,7 +15115,7 @@ function estimateStringTokens(s) {
 function estimateMessagesTokens(msgs) {
     let total = 0;
     for (const m of msgs) {
-        if (!m) continue;
+        if (!m || m.role === CKPT_ROLE) continue;
         if (typeof m.content === 'string') total += estimateStringTokens(m.content);
         else if (Array.isArray(m.content)) {
             for (const c of m.content) {
@@ -15068,19 +15134,78 @@ function estimateMessagesTokens(msgs) {
     return total;
 }
 
+function isCheckpointMsg(m) { return !!m && m.role === CKPT_ROLE; }
+
+function findLastCheckpointIndex(msgs) {
+    for (let i = msgs.length - 1; i >= 0; i--) if (isCheckpointMsg(msgs[i])) return i;
+    return -1;
+}
+
+// What the model sees, as [{ m, idx, summary? }]. idx is the position in the raw log
+// (-1 for the synthetic summary message at the head of a checkpointed context).
+function buildEffectiveEntries(msgs) {
+    const out = [];
+    const ci = findLastCheckpointIndex(msgs);
+    let from = 0;
+    if (ci !== -1) {
+        const ck = msgs[ci];
+        out.push({ m: { role: 'user', content: CKPT_PREFIX + ck.summary }, idx: -1, summary: ck.summary });
+        const fk = Number.isInteger(ck.firstKeptIdx) ? ck.firstKeptIdx : ci;
+        from = Math.max(0, Math.min(fk, ci));
+    }
+    for (let i = from; i < msgs.length; i++) {
+        const m = msgs[i];
+        if (!m || isCheckpointMsg(m)) continue;
+        out.push({ m, idx: i });
+    }
+    return out;
+}
+
+function buildEffectiveMessages(msgs) {
+    return buildEffectiveEntries(msgs).map(e => e.m);
+}
+
+// Fixed per-request cost the message estimate doesn't cover: system prompt + tool schemas.
+function contextOverheadTokens(sid) {
+    const s = state.sessions[sid];
+    if (!s) return 0;
+    let t = estimateStringTokens(s.systemPrompt || '');
+    try {
+        const mode = s.systemPromptMode || state.mode;
+        t += estimateStringTokens(JSON.stringify(getToolsForMode(mode, !!getCurrentModelInfo().vision)));
+    } catch (_) {}
+    return t;
+}
+
+// Real usage numbers go stale as soon as the message list changes shape (cut, compaction).
+// Replace them with an estimate of what the next request will actually contain.
+function refreshTokenEstimate(sid) {
+    const s = state.sessions[sid];
+    if (!s) return;
+    const gen = getGenState(sid);
+    gen.postCompressTokenOverride = null;
+    const msgs = sessionCtx(sid).messages;
+    let usage = null;
+    if (msgs.some(m => m && m.role !== CKPT_ROLE)) {
+        const est = estimateMessagesTokens(buildEffectiveMessages(msgs)) + contextOverheadTokens(sid);
+        usage = { prompt_tokens: est, completion_tokens: 0, total_tokens: est, estimated: true };
+    }
+    s.lastTokenUsage = usage;
+    if (sid === state.activeSessionId) {
+        state.lastTokenUsage = usage;
+        updateTokenStatus(usage);
+    }
+}
+
 function estimateCurrentContextTokens(sessionId) {
     const sid = sessionId || state.activeSessionId;
     const s = state.sessions[sid];
     if (!s) return 0;
     const gen = getGenState(sid);
-    if (gen.postCompressTokenOverride != null) {
-        return gen.postCompressTokenOverride;
-    }
-    if (s.lastTokenUsage && s.lastTokenUsage.total_tokens) {
-        return s.lastTokenUsage.total_tokens;
-    }
+    if (gen.postCompressTokenOverride != null) return gen.postCompressTokenOverride;
+    if (s.lastTokenUsage && s.lastTokenUsage.total_tokens) return s.lastTokenUsage.total_tokens;
     const ctx = sessionCtx(sid);
-    return estimateMessagesTokens(ctx.messages);
+    return estimateMessagesTokens(buildEffectiveMessages(ctx.messages)) + contextOverheadTokens(sid);
 }
 
 function serializeMessagesForCompression(msgs) {
@@ -15106,7 +15231,7 @@ function serializeMessagesForCompression(msgs) {
             }
             parts.push(line);
         } else if (m.role === 'tool') {
-            const trimmed = content.length > 800 ? content.slice(0, 800) + '…[truncated]' : content;
+            const trimmed = content.length > 1500 ? content.slice(0, 1500) + '…[truncated]' : content;
             parts.push(`TOOL RESULT (${m.name || '?'}):\n${trimmed}`);
         } else if (m.role === 'system') {
             parts.push(`SYSTEM:\n${content}`);
@@ -15115,89 +15240,141 @@ function serializeMessagesForCompression(msgs) {
     return parts.join('\n\n');
 }
 
+// Picks the entry that becomes the first kept message. Returns an index into `entries`
+// (older = entries[first..p), kept = entries[p..]) or -1 when there is nothing to compress.
+// The cut never separates an assistant tool call from its tool results.
+function chooseCheckpointCut(entries, first, preserveCount) {
+    const n = entries.length;
+    if (n - first < 2) return -1;
+    const isTool = i => entries[i].m.role === 'tool';
+    const want = Math.min(n - 1, Math.max(first + 1, n - preserveCount));
+    let q = want;
+    while (q > first + 1 && isTool(q)) q--;       // pull back to the assistant that issued the calls
+    if (q > first && !isTool(q)) return q;
+    q = want;                                     // otherwise push forward past the tool results
+    while (q < n && isTool(q)) q++;
+    return q < n ? q : -1;
+}
+
+async function requestCheckpointSummary({ apiUrl, apiKey, body, signal }) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+    const resp = await fetch(`${apiUrl}/chat/completions`, { method: 'POST', headers, signal, body: JSON.stringify(body) });
+    if (!resp.ok) {
+        const errJson = await resp.json().catch(() => ({}));
+        throw new Error(errJson.error?.message || `HTTP ${resp.status}`);
+    }
+    const data = await resp.json();
+    let text = (data.choices?.[0]?.message?.content || '');
+    text = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    if (!text) throw new Error('Empty summary returned');
+    return text;
+}
+
 async function compressContext(sessionId, { silent = false, manual = false } = {}) {
     const sid = sessionId || state.activeSessionId;
     const ctx = sessionCtx(sid);
     if (ctx.deleted) return { ok: false, error: 'Session was deleted' };
     const isLive = sid === state.activeSessionId;
+    const gen = getGenState(sid);
+    const msgs = ctx.messages;
+    const lenAtStart = msgs.length;
 
     const preserveCount = Math.max(1, parseInt(AppConfig.get('compress-preserve', '6'), 10) || 6);
-    const msgs = ctx.messages;
+    const entries = buildEffectiveEntries(msgs);
+    const first = (entries.length && entries[0].idx === -1) ? 1 : 0;
+    const prevSummary = first ? entries[0].summary : null;
+    const p = chooseCheckpointCut(entries, first, preserveCount);
 
-    let splitIdx = Math.max(0, msgs.length - preserveCount);
-    while (splitIdx < msgs.length) {
-        const m = msgs[splitIdx];
-        if (m.role === 'tool') { splitIdx++; continue; }
-        break;
-    }
-    while (splitIdx > 0) {
-        const prev = msgs[splitIdx - 1];
-        if (prev.role === 'assistant' && Array.isArray(prev.tool_calls) && prev.tool_calls.length) {
-            splitIdx--;
-        } else {
-            break;
-        }
-    }
-
-    if (splitIdx <= 0) {
-        if (!silent) return;
+    if (p < 0) {
+        if (manual && !silent) showToast('Nothing to compress yet', 'info');
         return { ok: false, error: 'Nothing to compress' };
     }
 
-    const older = msgs.slice(0, splitIdx);
-    const recent = msgs.slice(splitIdx);
-
-    const approxTokensBefore = estimateMessagesTokens(older);
+    const olderMsgs = entries.slice(first, p).map(e => e.m);
+    const effBefore = entries.map(e => e.m);
+    const tokensBefore = estimateMessagesTokens(effBefore);
+    const firstKeptIdx = entries[p].idx;
     const startedAt = Date.now();
 
     const liveBox = renderCompressionRunningBox({
         manual: !!manual,
-        messagesCompressed: older.length,
-        messagesKept: recent.length,
-        approxTokensBefore,
+        messagesCompressed: olderMsgs.length,
+        messagesKept: entries.length - p,
+        approxTokensBefore: tokensBefore,
         startedAt
     }, sid);
     const liveTick = liveBox ? startCompressionRunningTick(liveBox, startedAt) : null;
 
-    const transcript = serializeMessagesForCompression(older);
+    const { url: apiUrl, model, key: apiKey, contextWindow, vision } = getCurrentModelInfo();
+    const windowSize = contextWindow || DEFAULT_CONTEXT_WINDOW;
+    const sess = state.sessions[sid];
+    const mode = (sess && sess.systemPromptMode) || state.mode;
+    const sysPrompt = (sess && sess.systemPrompt) || buildDynamicSystemPrompt(mode);
 
-    const { url: apiUrl, model, key: apiKey } = getCurrentModelInfo();
-    const headers = { 'Content-Type': 'application/json' };
-    if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
-
-    const body = renderPromptTemplate(COMPRESS_PROMPT, { conversation: transcript });
-
-    const gen = getGenState(sid);
     const compressController = new AbortController();
     gen.activeController = compressController;
     gen.compressionInFlight = true;
-    if (sid === state.activeSessionId) { updatePromptSendButton(); updateGenGlow(); }
+    if (isLive) { updatePromptSendButton(); updateGenGlow(); }
+
+    // Strategy A (default): send the EXACT request prefix the agent just used (system prompt, tools,
+    // effective messages) and append the checkpoint instruction as the last user message. A server
+    // with prompt/KV caching only has to process the instruction, not the whole history again.
+    const prefixBody = () => ({
+        model,
+        messages: sanitizeMessages([
+            { role: 'system', content: sysPrompt },
+            ...(vision ? effBefore : stripImagesFromMessages(effBefore)),
+            { role: 'user', content: CHECKPOINT_INSTRUCTION }
+        ]),
+        tools: getToolsForMode(mode, !!vision),
+        tool_choice: 'none',
+        temperature: 0.2,
+        stream: false
+    });
+
+    // Strategy B (fallback): a standalone summarisation prompt over [previous summary + older messages].
+    // Used when the full context would not fit next to the instruction, or strategy A was rejected.
+    const transcriptBody = () => {
+        let transcript = serializeMessagesForCompression(olderMsgs);
+        const maxChars = Math.floor(windowSize * 3);
+        if (transcript.length > maxChars) {
+            const head = Math.floor(maxChars * 0.25), tail = maxChars - head;
+            transcript = transcript.slice(0, head) + '\n\n[… middle of the conversation omitted to fit the context window …]\n\n' + transcript.slice(-tail);
+        }
+        const prompt = `You are a context compression assistant for a coding agent.\n\n` +
+            (prevSummary ? `Previous checkpoint summary (merge it into your new summary):\n<previous-summary>\n${prevSummary}\n</previous-summary>\n\n` : '') +
+            `Conversation to summarize:\n<conversation>\n${transcript}\n</conversation>\n\n${CHECKPOINT_FORMAT}`;
+        return {
+            model,
+            messages: [
+                { role: 'system', content: 'You compress coding-agent conversations into dense, factual summaries.' },
+                { role: 'user', content: prompt }
+            ],
+            temperature: 0.2,
+            stream: false
+        };
+    };
 
     let summaryText = '';
+    let strategy = '';
     try {
-        const resp = await fetch(`${apiUrl}/chat/completions`, {
-            method: 'POST',
-            headers,
-            signal: compressController.signal,
-            body: JSON.stringify({
-                model,
-                messages: [
-                    { role: 'system', content: 'You compress coding-agent conversations into dense, factual summaries.' },
-                    { role: 'user', content: body }
-                ],
-                temperature: 0.2,
-                stream: false
-            })
-        });
-        if (!resp.ok) {
-            const errJson = await resp.json().catch(() => ({}));
-            throw new Error(errJson.error?.message || `HTTP ${resp.status}`);
+        const overhead = contextOverheadTokens(sid);
+        if (tokensBefore + overhead + 2500 < windowSize * 0.92) {
+            try {
+                summaryText = await requestCheckpointSummary({ apiUrl, apiKey, body: prefixBody(), signal: compressController.signal });
+                strategy = 'prefix';
+            } catch (e) {
+                if (compressController.signal.aborted || e.name === 'AbortError') throw e;
+                console.warn('Prefix-style compaction failed, falling back to transcript summary:', e);
+            }
         }
-        const data = await resp.json();
-        summaryText = (data.choices?.[0]?.message?.content || '').trim();
-        if (!summaryText) throw new Error('Empty summary returned');
+        if (!summaryText) {
+            summaryText = await requestCheckpointSummary({ apiUrl, apiKey, body: transcriptBody(), signal: compressController.signal });
+            strategy = 'transcript';
+        }
     } catch (e) {
-        const wasAborted = e.name === 'AbortError' || gen.retryCancelled;
+        const wasAborted = e.name === 'AbortError' || compressController.signal.aborted || gen.retryCancelled;
         if (liveTick) clearInterval(liveTick);
         if (liveBox) {
             finalizeCompressionBoxError(liveBox, wasAborted ? 'Cancelled' : (e.message || String(e)), wasAborted);
@@ -15208,32 +15385,48 @@ async function compressContext(sessionId, { silent = false, manual = false } = {
     } finally {
         gen.compressionInFlight = false;
         if (gen.activeController === compressController) gen.activeController = null;
-        if (sid === state.activeSessionId) { updatePromptSendButton(); updateGenGlow(); }
+        if (isLive && sid === state.activeSessionId) { updatePromptSendButton(); updateGenGlow(); }
     }
 
-    const summaryMsg = {
-        role: 'user',
-        content: `[COMPRESSED CONTEXT — summary of ${older.length} earlier messages]\n\n${summaryText}`
-    };
+    if (liveTick) clearInterval(liveTick);
 
-    ctx.messages.length = 0;
-    ctx.messages.push(summaryMsg, ...recent);
+    // The conversation was cut / cleared while we were summarising: the checkpoint no longer matches the log.
+    if (sessionCtx(sid).messages !== msgs || msgs.length !== lenAtStart) {
+        if (liveBox) finalizeCompressionBoxError(liveBox, 'Conversation changed while compacting; summary discarded', true);
+        return { ok: false, error: 'Conversation changed', aborted: true };
+    }
+
+    // The checkpoint: appended, never rewriting anything before it.
+    msgs.push({
+        role: CKPT_ROLE,
+        ckptId: genMessageId(),
+        summary: summaryText,
+        firstKeptIdx,
+        summarizedCount: olderMsgs.length,
+        keptCount: entries.length - p,
+        tokensBefore,
+        manual: !!manual,
+        strategy,
+        ts: Date.now()
+    });
+
+    const tokensAfter = estimateMessagesTokens(buildEffectiveMessages(msgs));
 
     if (!ctx.baseline.compressionHistory) ctx.baseline.compressionHistory = [];
     const entry = {
         ts: Date.now(),
         summary: summaryText,
-        messagesCompressed: older.length,
-        messagesKept: recent.length,
+        messagesCompressed: olderMsgs.length,
+        messagesKept: entries.length - p,
         manual: !!manual,
-        approxTokensBefore: estimateMessagesTokens(older),
-        approxTokensAfter: estimateStringTokens(summaryText)
+        approxTokensBefore: tokensBefore,
+        approxTokensAfter: tokensAfter,
+        strategy
     };
     ctx.baseline.compressionHistory.push(entry);
     ctx.baseline._dirty = true;
     if (ctx.baseline.compressionHistory.length > 25) ctx.baseline.compressionHistory.shift();
 
-    if (liveTick) clearInterval(liveTick);
     if (liveBox) {
         finalizeCompressionBox(liveBox, entry);
     } else if (!isLive) {
@@ -15242,15 +15435,20 @@ async function compressContext(sessionId, { silent = false, manual = false } = {
     }
 
     if (state.sessions[sid]) {
-        state.sessions[sid].messages = ctx.messages;
-        if (isLive) state.messages = ctx.messages;
+        state.sessions[sid].messages = msgs;
+        if (isLive) state.messages = msgs;
         state.sessions[sid]._compressionHistory = ctx.baseline.compressionHistory;
     }
     gen.hasNewContent = true;
+
+    // Fresh numbers for the new, smaller context (replaced by real usage on the next response).
+    refreshTokenEstimate(sid);
+    const after = estimateMessagesTokens(buildEffectiveMessages(msgs)) + contextOverheadTokens(sid);
+    gen.postCompressTokenOverride = after;
+    // No-progress guard: if this barely helped, don't re-trigger auto-compaction on every loop iteration.
+    gen.compactNoProgressUntil = (tokensAfter > tokensBefore * 0.85) ? msgs.length + 6 : 0;
+
     await saveSession(sid);
-
-    gen.postCompressTokenOverride = estimateMessagesTokens(ctx.messages);
-
     return { ok: true, entry };
 }
 
@@ -15260,6 +15458,8 @@ async function maybeAutoCompress(sessionId) {
     const ctx = sessionCtx(sid);
     if (ctx.deleted) return;
     if (ctx.messages.length < 4) return;
+    const gen = getGenState(sid);
+    if (gen.compactNoProgressUntil && ctx.messages.length < gen.compactNoProgressUntil) return;
 
     const thresholdPct = Math.max(10, Math.min(99, parseInt(AppConfig.get('compress-threshold', '75'), 10) || 75));
     const { contextWindow } = getCurrentModelInfo();
@@ -19716,6 +19916,18 @@ input.addEventListener('keydown', async (e) => {
         state.promptDirty = true;
     }
 
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && isSessionRunning(state.activeSessionId)
+        && !isSlashCommand(input.value) && (input.value.trim() || state.attachedReferences.length)) {
+        e.preventDefault();
+        queuePrompt(state.activeSessionId, input.value.trim(), state.attachedReferences);
+        input.value = "";
+        resizePrompt();
+        state.attachedReferences = [];
+        renderAttachmentChips();
+        sendQueuedNow(state.activeSessionId);
+        return;
+    }
+
     if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
 
@@ -19749,19 +19961,59 @@ function renderQueuedPromptBanner() {
     if (row) row.classList.add('has-queued-prompt');
     queuedPromptBanner.innerHTML = `
         <span class="icon">schedule</span>
-        <span class="queued-prompt-text">Queued: ${escapeHTML(queued.val || '(referenced items)')}</span>
-        <button class="queued-prompt-cancel" title="Cancel queued prompt">
+        <span class="queued-prompt-text" title="${escapeHTML(queued.val || '')}">Queued: ${escapeHTML(queued.val || '(referenced items)')}</span>
+        <button class="queued-prompt-action queued-prompt-now" title="Stop the current run and send this now">
+            <span class="icon" style="font-size:13px;">send</span><span>Send now</span>
+        </button>
+        <button class="queued-prompt-action queued-prompt-edit" title="Move back to the input to edit">
+            <span class="icon" style="font-size:13px;">edit</span>
+        </button>
+        <button class="queued-prompt-cancel" title="Discard queued prompt">
             <span class="icon" style="font-size:13px;">close</span>
         </button>
     `;
+    queuedPromptBanner.querySelector('.queued-prompt-now').addEventListener('click', () => sendQueuedNow(state.activeSessionId));
+    queuedPromptBanner.querySelector('.queued-prompt-edit').addEventListener('click', () => {
+        const sid = state.activeSessionId;
+        const q = state.queuedPrompts[sid];
+        if (!q) return;
+        delete state.queuedPrompts[sid];
+        // Keep whatever is already being typed after the queued text.
+        input.value = q.val + (input.value.trim() ? '\n' + input.value : '');
+        state.attachedReferences = [...(q.attachedReferences || []), ...(state.attachedReferences || [])];
+        renderAttachmentChips();
+        resizePrompt();
+        renderQueuedPromptBanner();
+        updatePromptSendButton();
+        focusPrompt();
+    });
     queuedPromptBanner.querySelector('.queued-prompt-cancel').addEventListener('click', () => {
         delete state.queuedPrompts[state.activeSessionId];
         renderQueuedPromptBanner();
     });
 }
 
+// Stops the current run and immediately submits the queued prompt of this session.
+function sendQueuedNow(sessionId) {
+    const sid = sessionId || state.activeSessionId;
+    if (sid !== state.activeSessionId) return;
+    const q = state.queuedPrompts[sid];
+    if (!q) return;
+    // Removed first so abortGeneration doesn't hand it back to the input box.
+    delete state.queuedPrompts[sid];
+    renderQueuedPromptBanner();
+    if (isSessionRunning(sid)) abortGeneration({ showResumeUI: false, sessionId: sid });
+    input.value = q.val;
+    state.attachedReferences = q.attachedReferences || [];
+    renderAttachmentChips();
+    submitPrompt();
+}
+
 function queuePrompt(sessionId, val, attachedReferences) {
-    state.queuedPrompts[sessionId] = { val, attachedReferences: attachedReferences || [] };
+    const prev = state.queuedPrompts[sessionId];
+    state.queuedPrompts[sessionId] = prev
+        ? { val: [prev.val, val].filter(Boolean).join('\n\n'), attachedReferences: [...(prev.attachedReferences || []), ...(attachedReferences || [])] }
+        : { val, attachedReferences: attachedReferences || [] };
     if (sessionId === state.activeSessionId) renderQueuedPromptBanner();
 }
 
@@ -19813,6 +20065,7 @@ async function submitPrompt() {
             resizePrompt();
             state.attachedReferences = [];
             renderAttachmentChips();
+            updatePromptSendButton();
             return;
         }
 
@@ -20160,9 +20413,11 @@ async function runTask(task, msgId, imageUrls, sessionId) {
             let renderPending = false;
 
             try {
+            // The model sees the latest compaction checkpoint + messages after it, never the raw log.
+            const effMessages = buildEffectiveMessages(runCtx.messages);
             const reqMessages = sanitizeMessages([
                 { role: "system", content: currentSystemPrompt },
-                ...(runModelVision ? runCtx.messages : stripImagesFromMessages(runCtx.messages))
+                ...(runModelVision ? effMessages : stripImagesFromMessages(effMessages))
             ]);
 
             const headers = { "Content-Type": "application/json" };
